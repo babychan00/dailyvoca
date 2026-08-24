@@ -1,5 +1,5 @@
 // DailyVoca — 最小限のService Worker（キャッシュファースト）
-const CACHE = "dailyvoca-v2";
+const CACHE = "dailyvoca-v4";
 const ASSETS = [
   "./",
   "./index.html",
