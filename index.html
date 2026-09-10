@@ -179,6 +179,19 @@ details.full-mean p { font-size: 14px; line-height: 1.7; color: var(--sub); whit
 .badge.due { background: #fde8e8; color: #c0392b; }
 @media (prefers-color-scheme: dark) { .badge.due { background: #3c2226; color: #ef7a7a; } }
 
+/* ---- 見直し ---- */
+#day-tabs {
+  display: flex; gap: 6px; background: var(--card); border: 1px solid var(--border);
+  border-radius: 12px; padding: 4px; margin-bottom: 12px;
+}
+#day-tabs button { flex: 1; min-height: 44px; border-radius: 9px; font-size: 14px; color: var(--sub); }
+#day-tabs button.active { background: var(--accent); color: #fff; font-weight: 600; }
+#rv-sum { font-size: 12px; color: var(--sub); margin: 0 2px 8px; line-height: 1.6; }
+.rv-empty { color: var(--sub); font-size: 13px; line-height: 1.8; padding: 26px 4px; text-align: center; }
+.badge.ok { background: var(--green-soft); color: var(--green); }
+.badge.ng { background: #fde8e8; color: #c0392b; }
+@media (prefers-color-scheme: dark) { .badge.ng { background: #3c2226; color: #ef7a7a; } }
+
 /* ---- stats ---- */
 .stat-card { background: var(--card); border-radius: 14px; padding: 14px 16px; margin-bottom: 12px; box-shadow: var(--shadow); }
 .stat-card h3 { font-size: 13px; color: var(--sub); font-weight: 600; margin-bottom: 10px; }
@@ -293,6 +306,19 @@ h1.page-title { font-size: 20px; margin-bottom: 12px; }
     </div>
   </section>
 
+  <!-- 見直し -->
+  <section id="screen-review" class="screen">
+    <div class="screen-pad">
+      <h1 class="page-title">見直し</h1>
+      <div id="day-tabs">
+        <button data-day="today" class="active">今日</button>
+        <button data-day="yesterday">昨日</button>
+      </div>
+      <div id="rv-sum"></div>
+      <div id="rv-list"></div>
+    </div>
+  </section>
+
   <!-- 統計 -->
   <section id="screen-stats" class="screen">
     <div class="screen-pad">
@@ -387,6 +413,7 @@ h1.page-title { font-size: 20px; margin-bottom: 12px; }
 
 <nav id="tabbar">
   <button data-screen="study" class="active"><span class="ico">🎴</span>学習</button>
+  <button data-screen="review"><span class="ico">🔁</span>見直し</button>
   <button data-screen="list"><span class="ico">📚</span>一覧</button>
   <button data-screen="stats"><span class="ico">📊</span>統計</button>
   <button data-screen="settings"><span class="ico">⚙️</span>設定</button>
@@ -413,6 +440,7 @@ const LS_PROGRESS = "vocab.progress.v1";
 const LS_SETTINGS = "vocab.settings.v1";
 const LS_DAILY    = "vocab.daily.v1";
 const LS_HISTORY  = "vocab.history.v1"; // 統計用: {"YYYY-MM-DD": 回答数}
+const LS_LOG      = "vocab.log.v1";     // 見直し用: {"YYYY-MM-DD": [{id, k}]}
 
 function loadJSON(key, fallback) {
   try {
@@ -438,6 +466,7 @@ let progress = loadJSON(LS_PROGRESS, {});
 let settings = Object.assign({}, DEFAULT_SETTINGS, loadJSON(LS_SETTINGS, {}));
 let daily    = loadJSON(LS_DAILY, null);
 let history  = loadJSON(LS_HISTORY, {});
+let answerLog = loadJSON(LS_LOG, {});   // 見直し画面が読む。直近7日分だけ持つ
 
 // ---------- 日付（境界は午前4時） ----------
 function todayStr() {
@@ -519,10 +548,12 @@ function answer(known) {
   if (item.isNew) daily.newDone++; else daily.reviewDone++;
   history[t] = (history[t] || 0) + 1;
   pruneHistory();
+  logAnswer(t, item.id, known);
 
   saveJSON(LS_PROGRESS, progress);
   saveJSON(LS_DAILY, daily);
   saveJSON(LS_HISTORY, history);
+  saveJSON(LS_LOG, answerLog);
 
   qi++;
   renderStudy();
@@ -530,6 +561,16 @@ function answer(known) {
 function pruneHistory() {
   const cutoff = addDays(todayStr(), -60);
   for (const d in history) if (d < cutoff) delete history[d];
+}
+
+// 見直し用の解答ログ。日付ごとに1語1件（同じ日に2回答えたら後の結果で置き換える）
+function logAnswer(dateStr, id, known) {
+  const arr = answerLog[dateStr] || (answerLog[dateStr] = []);
+  const i = arr.findIndex(x => x.id === id);
+  if (i >= 0) arr.splice(i, 1);
+  arr.push({ id: id, k: known ? 1 : 0 });
+  const cutoff = addDays(todayStr(), -7);
+  for (const d in answerLog) if (d < cutoff) delete answerLog[d];
 }
 
 // ---------- 音声 (Web Speech API) ----------
@@ -833,6 +874,50 @@ function openDetail(w) {
 function closeModal() { modalBg.classList.remove("open"); }
 modalBg.addEventListener("click", e => { if (e.target === modalBg) closeModal(); });
 
+// ---------- 見直し画面 ----------
+// 「今日」と「前日」はタブで完全に分ける。両日をまとめて出さない。
+let reviewDay = "today";
+
+function renderReview() {
+  const dateStr = reviewDay === "today" ? todayStr() : addDays(todayStr(), -1);
+  const entries = (answerLog[dateStr] || []).slice().reverse(); // 直近に解いた順
+  const ok = entries.filter(e => e.k).length;
+  const label = reviewDay === "today" ? "今日" : "前日";
+  document.getElementById("rv-sum").textContent = entries.length
+    ? label + "（" + dateStr + "）に解いた " + entries.length + " 語 ／ 覚えていた " + ok + " ・ 覚えてなかった " + (entries.length - ok)
+    : label + "（" + dateStr + "）";
+
+  const box = document.getElementById("rv-list");
+  if (!entries.length) {
+    box.innerHTML = '<div class="rv-empty">' +
+      (reviewDay === "today" ? "今日はまだ解いていません。" : "前日に解いた記録がありません。") +
+      "<br>学習画面で判定した単語が、この画面に日付ごとに残ります。</div>";
+    return;
+  }
+  const frag = document.createDocumentFragment();
+  for (const e of entries) {
+    const w = BY_ID.get(String(e.id));
+    if (!w) continue;
+    const btn = document.createElement("button");
+    btn.className = "word-row";
+    btn.innerHTML = '<span class="w">' + esc(w.entry) + homographTag(w) + '</span>'
+      + '<span class="m">' + esc(w.meaning_short) + '</span>'
+      + (e.k ? '<span class="badge ok">○ 覚えていた</span>' : '<span class="badge ng">× 覚えてなかった</span>');
+    btn.addEventListener("click", () => openDetail(w));
+    frag.appendChild(btn);
+  }
+  box.innerHTML = "";
+  box.appendChild(frag);
+}
+
+document.getElementById("day-tabs").addEventListener("click", e => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  reviewDay = b.dataset.day;
+  document.querySelectorAll("#day-tabs button").forEach(x => x.classList.toggle("active", x === b));
+  renderReview();
+});
+
 // ---------- 統計画面 ----------
 function renderStats() {
   ensureDaily();
@@ -884,7 +969,7 @@ function initSettingsUI() {
   document.getElementById("rate-val").textContent = "×" + settings.rate.toFixed(2);
   if (!TTS_OK) document.getElementById("tts-group").style.display = "none";
   document.getElementById("app-info").textContent =
-    "収録語数: " + DATA.length + " ／ データ: NGSL由来 ／ 新規カードは頻出順 ／ v2";
+    "収録語数: " + DATA.length + " ／ データ: NGSL由来 ／ 新規カードは頻出順 ／ v3";
 }
 function saveSettings() { saveJSON(LS_SETTINGS, settings); }
 
@@ -914,7 +999,7 @@ document.getElementById("set-rate").addEventListener("input", e => {
 document.getElementById("btn-export").addEventListener("click", () => {
   const payload = {
     app: "DailyVoca", version: 1, exportedAt: new Date().toISOString(),
-    progress, settings, daily, history
+    progress, settings, daily, history, answerLog
   };
   const blob = new Blob([JSON.stringify(payload)], { type: "application/json" });
   const a = document.createElement("a");
@@ -942,12 +1027,14 @@ document.getElementById("import-file").addEventListener("change", e => {
       if (data.settings) settings = Object.assign({}, DEFAULT_SETTINGS, data.settings);
       daily = data.daily || null;
       history = data.history || {};
+      answerLog = data.answerLog || {};
       saveJSON(LS_PROGRESS, progress);
       saveSettings();
       if (daily) saveJSON(LS_DAILY, daily);
       saveJSON(LS_HISTORY, history);
+      saveJSON(LS_LOG, answerLog);
       initSettingsUI();
-      ensureQueue(true); renderStudy(); applyListFilter();
+      ensureQueue(true); renderStudy(); applyListFilter(); renderReview();
       alert("復元しました。");
     } catch (err) {
       alert("インポートに失敗しました: " + err.message);
@@ -958,11 +1045,12 @@ document.getElementById("import-file").addEventListener("change", e => {
 document.getElementById("btn-reset").addEventListener("click", () => {
   if (!confirm("全ての学習進捗を削除します。よろしいですか？")) return;
   if (!confirm("本当に削除しますか？ この操作は取り消せません。")) return;
-  progress = {}; history = {}; daily = null;
+  progress = {}; history = {}; daily = null; answerLog = {};
   localStorage.removeItem(LS_PROGRESS);
   localStorage.removeItem(LS_DAILY);
   localStorage.removeItem(LS_HISTORY);
-  ensureQueue(true); renderStudy(); applyListFilter();
+  localStorage.removeItem(LS_LOG);
+  ensureQueue(true); renderStudy(); applyListFilter(); renderReview();
   alert("リセットしました。");
 });
 
@@ -974,6 +1062,7 @@ document.getElementById("tabbar").addEventListener("click", e => {
   document.querySelectorAll("#tabbar button").forEach(x => x.classList.toggle("active", x === b));
   document.querySelectorAll(".screen").forEach(s => s.classList.toggle("active", s.id === "screen-" + name));
   if (name === "study") renderStudy();
+  if (name === "review") renderReview();
   if (name === "stats") renderStats();
   if (name === "list") applyListFilter();
 });
@@ -984,6 +1073,7 @@ window.__debugAdvanceDays = function (n) {
   saveSettings();
   ensureQueue(true);
   renderStudy();
+  renderReview();
   console.log("day offset =", settings.dayOffset, "today =", todayStr());
 };
 
@@ -1045,6 +1135,7 @@ initSettingsUI();
 ensureQueue(true);
 renderStudy();
 applyListFilter();
+renderReview();
 </script>
 </body>
 </html>
